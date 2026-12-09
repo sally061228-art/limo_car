@@ -15,15 +15,17 @@ bg bringup ros2 launch wego teleop_launch.py
 sleep 15
 ros2 daemon stop >/dev/null 2>&1
 
-if timeout 8 ros2 topic echo /odom --once >/dev/null 2>&1; then
+if timeout 30 ros2 topic echo /odom --once >/dev/null 2>&1; then
   echo "[up] 2/5 /odom 정상 → 드라이버 그대로"
-else
+elif ros2 pkg executables limo_base | grep -q limo_ackerman_base; then
   echo "[up] 2/5 /odom 없음 → 애커만 드라이버로 교체"
   if [ -e /dev/ttylimo ]; then PORT=ttylimo; else PORT=ttyTHS1; fi
   pkill -f "lib/limo_base/limo_base"; pkill -f ekf_node; sleep 1
   bg driver ros2 run limo_base limo_ackerman_base --ros-args -r __ns:=/limo -p port_name:=$PORT \
     -p odom_frame:=odom -p base_frame:=base_link -p pub_odom_tf:=true -p control_rate:=50
   sleep 4
+else
+  echo "[up] 2/5 /odom 없음 (LIMO 1: 원래 드라이버 유지)  !!! ros2 topic list 확인 !!!"
 fi
 ACK=$(ros2 topic info /limo/ack_cmd 2>/dev/null | awk '/Subscription count/{print $3}')
 if [ "${ACK:-0}" != "0" ]; then bg cmd2ack python3 cmd2ack.py; echo "[up]     /cmd_vel → /limo/ack_cmd 변환 켬"; fi
