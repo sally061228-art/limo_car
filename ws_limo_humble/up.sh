@@ -5,7 +5,7 @@ source /opt/ros/humble/setup.bash
 for ws in ~/wego_ws/install /home/agilex/Documents/limo_basic_ws/install; do
   [ -f $ws/setup.bash ] && source $ws/setup.bash && echo "[up] 워크스페이스: $ws"
 done
-export ROS_LOCALHOST_ONLY=1
+[ "$(whoami)" = wego ] && export ROS_LOCALHOST_ONLY=1 || export ROS_LOCALHOST_ONLY=0
 L=/tmp/limo
 bg() { local log=$1; shift; nohup "$@" > ${L}_$log.log 2>&1 & }
 ./down.sh >/dev/null 2>&1; sleep 1
