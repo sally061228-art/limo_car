@@ -5,5 +5,5 @@ xhost +local: >/dev/null 2>&1
 DIR=$(cd "$(dirname "$0")" && pwd)
 sudo docker run -it --rm --name race --network host --ipc host --privileged \
   -v /dev:/dev -v /home/agilex/Documents:/home/agilex/Documents \
-  -e DISPLAY=$DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix \
+  -e ROS_DOMAIN_ID=28 -e DISPLAY=$DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix \
   -w "$DIR" solip0442/roboracer-limo:latest bash -c "./up.sh; exec bash"
