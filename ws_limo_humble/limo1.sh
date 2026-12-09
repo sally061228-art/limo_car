@@ -6,4 +6,4 @@ DIR=$(cd "$(dirname "$0")" && pwd)
 sudo docker run -it --rm --name race --network host --ipc host --privileged \
   -v /dev:/dev -v /home/agilex/Documents:/home/agilex/Documents \
   -e ROS_DOMAIN_ID=28 -e DISPLAY=$DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix \
-  -w "$DIR" solip0442/roboracer-limo:latest bash -c "./up.sh; exec bash"
+  -w "$DIR" solip0442/roboracer-limo:latest bash -c "echo 'export ROS_DOMAIN_ID=28; export ROS_LOCALHOST_ONLY=0' >> ~/.bashrc; ./up.sh; exec bash"

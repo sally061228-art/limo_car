@@ -43,7 +43,7 @@ timeout 30 ros2 run nav2_util lifecycle_bringup map_server amcl > ${L}_lifecycle
 
 echo "[up] 5/5 컨트롤러"
 bg controller python3 controller.py
-for i in $(seq 40); do grep -q "준비 완료" ${L}_controller.log && break; sleep 1; done
+for i in $(seq 120); do grep -q "준비 완료" ${L}_controller.log && break; sleep 1; done
 if grep -q "준비 완료" ${L}_controller.log; then
   [ -n "$DISPLAY" ] && bg rviz rviz2 -d my.rviz
   echo "[up] ===== 완료 =====  rviz에서 2D Pose Estimate 찍고 → ./race.sh"
