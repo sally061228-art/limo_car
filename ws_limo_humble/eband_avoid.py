@@ -401,6 +401,11 @@ class EBandAvoid(Node):
         dp('speckle', 0.03)       # 이 면적[m^2]보다 작은 지도 잡음 점은 지움
         dp('finish_extra', 1.1)   # 계측 종료 후에도 결승선을 1 m 넘게 통과
         dp('min_loop', 15.0)      # 한 바퀴 경로가 이보다 짧으면 잘못 계산된 것으로 보고 다시
+        # ---- 실차 시험용 옵션 (기본값이면 예전과 똑같이 동작)
+        dp('laps', 1)             # 연속으로 돌 바퀴 수 (시험: 6)
+        dp('wait_enter', False)   # True: 경로 계산 후 Enter를 눌러야 출발
+        dp('resume', False)       # True: 주행이 끊겨도(E-stop 등) 1초 뒤 자동으로 이어서 주행
+        dp('max_speed', 0.0)      # >0: 항상 이 속도로 제한 (장애물 근처는 slow_speed)
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
@@ -434,6 +439,12 @@ class EBandAvoid(Node):
         self.prev_xy = None
         self.n_replan = 0
         self.finish_ext = None
+        self.lap_count = 0
+        self.armed = False
+        self.need_resend = False
+        self.resend_after = 0.0
+        import threading
+        self.go_event = threading.Event()
         self.saved = self.decide_saved()
         a = self.p('avoid')
         self.avoid = self.saved if a < 0 else bool(a)
@@ -585,7 +596,16 @@ class EBandAvoid(Node):
                    eb_iters=80, eb_alpha=self.p('local_alpha'), eb_beta=self.p('local_beta'), eb_rho0=0.45,
                    obs_rho0=self.p('local_rho'))
         self.av = LocalAvoider(free, dist_m, res, ox, oy, prm, known_dist)
-        self.av.set_path(eb)
+        laps = int(self.p('laps'))
+        if laps > 1:
+            drive = [eb] + [eb[1:]] * (laps - 1)
+            if self.finish_ext is not None and len(self.finish_ext):
+                drive.append(self.finish_ext)
+            self.finish_ext = None
+            self.av.set_path(np.vstack(drive))
+            self.get_logger().info(f'{laps}바퀴 연속 주행 경로 준비')
+        else:
+            self.av.set_path(eb)
         # 연장 경로를 붙이기 전의 마지막 점이 실제 한 바퀴 계측 종료점이다.
         self.lap_finish_idx = len(eb) - 1
         self.lap_elapsed = None
@@ -600,8 +620,24 @@ class EBandAvoid(Node):
         if not self.follow.wait_for_server(timeout_sec=5.0):
             self.get_logger().error('follow_path 액션 서버 없음 (Nav2 켜져 있나요?)')
             return
+        if self.p('wait_enter'):
+            import threading
+            self.armed = True
+            self.get_logger().info('========== 준비 완료: Enter를 누르면 출발 ==========')
+            threading.Thread(target=lambda: (input(), self.go_event.set()), daemon=True).start()
+            return
+        self.start_drive()
+
+    def start_drive(self):
+        pose = self.robot_pose()
+        if pose is not None:
+            self.lap_start_xy = np.array(pose[:2], dtype=float)
+            self.prev_xy = self.lap_start_xy.copy()
+        self.travelled = 0.0
         self.driving = True
         self.start_time = self.get_clock().now()
+        self.slow = None
+        self.set_slow(False)
         self.send(self.av.remaining())
         self.get_logger().info('Nav2 controller에 경로 전달, 주행 시작!')
 
@@ -640,6 +676,14 @@ class EBandAvoid(Node):
             return
         rx, ry, ryaw = pose
         av = self.av
+        if self.armed and self.go_event.is_set():
+            self.armed = False
+            self.start_drive()
+        if self.need_resend and self.get_clock().now().nanoseconds * 1e-9 >= self.resend_after:
+            self.need_resend = False
+            self.driving = True
+            self.send(av.remaining())
+            self.get_logger().info('주행 재개 (경로 다시 전송)')
         av.update_progress(rx, ry)
         here = np.array([rx, ry], dtype=float)
         if self.prev_xy is not None:
@@ -659,6 +703,11 @@ class EBandAvoid(Node):
             self.get_logger().info(
                 f'결승선 통과! 한 바퀴 소요 시간: {self.lap_elapsed:.2f}초 '
                 f'(계측 종료, {self.p("finish_extra"):.1f} m 연장 주행 계속)')
+        if (self.driving and self.lap_length and self.lap_start_xy is not None and
+                self.travelled > (self.lap_count + 0.5) * self.lap_length and
+                float(np.linalg.norm(here - self.lap_start_xy)) < 0.5):
+            self.lap_count += 1
+            self.get_logger().info(f'========== {self.lap_count}바퀴 완료 ==========')
         # 한 바퀴의 절반 이상 왔으면 결승선 너머까지 경로 연장
         if self.finish_ext is not None:
             s_all = arc_length(av.path)
@@ -684,6 +733,16 @@ class EBandAvoid(Node):
         if hit is None:
             return
         local = av.plan(rx, ry, ryaw, obs, hit)
+        if local is None and self.p('resume'):
+            self.seq += 1
+            self.driving = False
+            if self.goal_handle is not None:
+                self.goal_handle.cancel_goal_async()
+            self.cmd_pub.publish(Twist())
+            self.need_resend = True
+            self.resend_after = self.get_clock().now().nanoseconds * 1e-9 + 1.0
+            self.get_logger().warn('우회 경로 생성 실패 → 정지 후 1초 뒤 재시도')
+            return
         if local is None:
             self.safety_stopped = True
             self.seq += 1
@@ -707,7 +766,9 @@ class EBandAvoid(Node):
         self.slow = slow
         msg = SpeedLimit()
         msg.percentage = False
-        if not self.saved:
+        if self.p('max_speed') > 0:
+            msg.speed_limit = float(self.p('slow_speed')) if slow else float(self.p('max_speed'))
+        elif not self.saved:
             msg.speed_limit = float(self.p('q1_speed'))
         else:
             msg.speed_limit = float(self.p('slow_speed')) if slow else 0.0
@@ -768,6 +829,12 @@ class EBandAvoid(Node):
             self.get_logger().info('연장 주행 완료 (SUCCEEDED)')
         else:
             self.get_logger().warn(f'주행 종료 (status={status})')
+            if self.p('resume'):
+                self.driving = False
+                self.need_resend = True
+                self.resend_after = self.get_clock().now().nanoseconds * 1e-9 + 1.0
+                self.get_logger().warn('→ 1초 뒤 자동으로 주행 재개')
+                return
         self.driving = False
         self.stop()
 
