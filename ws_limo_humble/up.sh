@@ -2,7 +2,7 @@
 # 로봇 준비: 센서 → 드라이버 → 위치추정 → 컨트롤러 (전부 백그라운드, 로그는 /tmp/limo_*.log)
 cd "$(dirname "$0")"; source ./config.sh
 source /opt/ros/humble/setup.bash
-for ws in ~/wego_ws/install /home/agilex/Documents/limo_basic_ws/install; do
+for ws in ~/wego_ws/install /home/wego/wego_ws/install /home/agilex/Documents/limo_basic_ws/install; do
   [ -f $ws/setup.bash ] && source $ws/setup.bash && echo "[up] 워크스페이스: $ws"
 done
 [ "$(whoami)" = wego ] && export ROS_LOCALHOST_ONLY=1 || export ROS_LOCALHOST_ONLY=0
@@ -13,6 +13,7 @@ bg() { local log=$1; shift; nohup "$@" > ${L}_$log.log 2>&1 & }
 echo "[up] 1/5 센서 켜는 중 (15초)"
 bg bringup ros2 launch wego teleop_launch.py
 sleep 15
+pkill -f astra >/dev/null 2>&1   # 카메라는 안 씀 → 꺼서 부담 줄이기
 ros2 daemon stop >/dev/null 2>&1
 
 if timeout 30 ros2 topic echo /odom --once >/dev/null 2>&1; then
