@@ -382,6 +382,7 @@ class EBandAvoid(Node):
         dp('eb_rho0', 0.45); dp('min_clear', 0.15)
         # 장애물 인식
         dp('scan_range', 4.0)     # 이 거리 안의 스캔 점만 사용 [m]
+        dp('self_range', 0.15)    # 라이다에서 이 거리 안의 점은 차 자신(스펀지 범퍼 등)으로 보고 무시 [m]
         dp('wall_gap', 0.15)      # 지도 벽에서 이만큼 떨어진 점만 장애물 [m]
         dp('obs_confirm', 2.0)    # 몇 번 이상 보여야 장애물로 인정
         dp('obs_decay', 0.85)     # 스캔마다 누적값 감쇠
@@ -551,15 +552,29 @@ class EBandAvoid(Node):
             self.get_logger().info('저장된 global path 사용 (eband_path.csv)')
         else:
             init = None
-            for inf in (self.p('inflate'), 0.18, 0.24, 0.08):    # 한 바퀴가 안 나오면 안전거리를 바꿔서 다시
+            # 한 바퀴가 안 나오면 (1) 가상 벽 각도, (2) 안전거리를 바꿔서 다시.
+            # 가운데 벽 끝에서 출발하면 수직 가상 벽이 방 전체를 갈라버려서 각도를 기울여야 함.
+            tries = [(inf, ang) for inf in (self.p('inflate'), 0.18, 0.08)
+                     for ang in (0, 30, -30, 60, -60)]
+            for inf, ang in tries:
                 try:
-                    cand = initial_loop(free, dist_m, res, ox, oy, rx, ry, ryaw, inflate=inf)
+                    cand = initial_loop(free, dist_m, res, ox, oy, rx, ry, ryaw,
+                                        inflate=inf, wall_angle=ang, wall_max=3.0)
                 except RuntimeError:
                     continue
-                if path_length(cand) >= self.p('min_loop'):
-                    init = cand
-                    break
-                self.get_logger().warn(f'경로가 너무 짧음 ({path_length(cand):.1f} m, inflate={inf}) → 다시 계산')
+                if path_length(cand) < self.p('min_loop'):
+                    self.get_logger().warn(f'경로가 너무 짧음 ({path_length(cand):.1f} m, '
+                                           f'inflate={inf}, 각도={ang}) → 다시 계산')
+                    continue
+                # 갔다가 되돌아오는 경로는 Elastic Band가 0 m로 줄여버림 → 미리 검사해서 버림
+                test = elastic_band(cand, dist_m, res, ox, oy, iters=self.p('eb_iters'),
+                                    alpha=self.p('eb_alpha'), beta=self.p('eb_beta'),
+                                    rho0=self.p('eb_rho0'), min_clear=self.p('min_clear'))
+                if path_length(np.vstack([test, test[:1]])) < 0.7 * self.p('min_loop'):
+                    self.get_logger().warn(f'한 바퀴가 아닌 경로 (각도={ang}) → 다시 계산')
+                    continue
+                init = cand
+                break
             if init is None:
                 self.get_logger().error('한 바퀴 경로를 찾지 못함 - 로봇 위치(scan이 벽과 겹치는지)를 확인하세요')
                 self.av = False
@@ -659,7 +674,7 @@ class EBandAvoid(Node):
             return
         rg = np.asarray(msg.ranges, dtype=np.float32)
         ang = msg.angle_min + msg.angle_increment * np.arange(len(rg))
-        ok = np.isfinite(rg) & (rg > max(msg.range_min, 0.05)) & (rg < min(msg.range_max, self.p('scan_range')))
+        ok = np.isfinite(rg) & (rg > max(msg.range_min, self.p('self_range'))) & (rg < min(msg.range_max, self.p('scan_range')))
         rg, ang = rg[ok], ang[ok]
         q = t.transform.rotation
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))

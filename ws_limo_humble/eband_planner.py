@@ -116,7 +116,7 @@ def snap_to_free(cost, rc, max_r=30):
 
 def initial_loop(free, dist_m, res, ox, oy, rx, ry, ryaw,
                  inflate=0.12, wall_weight=5.0, decay=0.15,
-                 wall_back=0.3, goal_back=0.6):
+                 wall_back=0.3, goal_back=0.6, wall_angle=0.0, wall_max=5.0):
     """로봇 뒤에 가상 벽을 세우고 A*로 한 바퀴 경로를 만든다. 반환: (N,2) 월드 좌표"""
     h, w = free.shape
     # 벽에 가까울수록 비싼 비용 -> 경로가 트랙 가운데로 생김
@@ -128,11 +128,12 @@ def initial_loop(free, dist_m, res, ox, oy, rx, ry, ryaw,
 
     # --- 가상 벽: 로봇 뒤 wall_back 위치에서 진행 방향에 수직으로, 양쪽 벽에 닿을 때까지
     fx, fy = math.cos(ryaw), math.sin(ryaw)      # 앞 방향
-    px, py = -fy, fx                             # 수직 방향
+    a = math.radians(wall_angle)                 # 가상 벽을 수직에서 이만큼 기울임 (벽 끝 출발 대응)
+    px, py = -fy * math.cos(a) - fx * math.sin(a), fx * math.cos(a) - fy * math.sin(a)
     bx, by = rx - wall_back * fx, ry - wall_back * fy
     for sign in (1, -1):
         t = 0.0
-        while t < 5.0:
+        while t < wall_max:
             r, c = to_rc(bx + sign * t * px, by + sign * t * py)
             if not (0 <= r < h and 0 <= c < w) or not free[r, c]:
                 break

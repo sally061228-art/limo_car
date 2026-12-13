@@ -24,7 +24,8 @@ class SafetyGate(Node):
     def __init__(self):
         super().__init__('safety_gate')
         dp = self.declare_parameter
-        dp('front', 0.17)          # base_link에서 차 앞범퍼까지 [m]
+        dp('front', 0.23)          # base_link에서 차 앞 끝까지 [m] (범퍼 0.17 + 스펀지 0.05 + 여유)
+        dp('self_range', 0.15)     # 라이다에서 이 거리 안의 점은 차 자신(스펀지 등)으로 보고 무시 [m]
         dp('half_width', 0.15)     # 차 반폭 + 여유 [m] (이 폭 안의 점만 길 위의 물체로 봄)
         dp('stop_dist', 0.25)      # 앞범퍼에서 이 거리 안에 물체 → 정지 [m]
         dp('stop_per_speed', 0.5)  # 속도 1 m/s마다 정지거리를 이만큼 늘림 [m]
@@ -64,7 +65,7 @@ class SafetyGate(Node):
             self.get_logger().info(f'[GATE] 라이다 위치(base_link 기준): {self.laser_tf}')
         rg = np.asarray(msg.ranges, dtype=np.float32)
         ang = msg.angle_min + msg.angle_increment * np.arange(len(rg))
-        ok = np.isfinite(rg) & (rg > max(msg.range_min, 0.05)) & (rg < 3.0)
+        ok = np.isfinite(rg) & (rg > max(msg.range_min, self.p('self_range'))) & (rg < 3.0)
         rg, ang = rg[ok], ang[ok]
         lx, ly = rg * np.cos(ang), rg * np.sin(ang)
         tx, ty, tyaw = self.laser_tf
