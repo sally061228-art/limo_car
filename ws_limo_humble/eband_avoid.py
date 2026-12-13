@@ -134,6 +134,11 @@ def load_map_file(yaml_path):
     img = img[::-1].astype(np.float32)                     # 이미지 위쪽 = 지도 +y
     p = img / maxv if meta.get('negate', 0) else (maxv - img) / maxv
     free = p < meta.get('free_thresh', 0.25)
+    # map_saver는 '모르는 곳(트랙 밖)'을 회색 205로 저장한다. 205는 (255-205)/255=0.196이라
+    # free_thresh(0.25)보다 작아서 '갈 수 있는 곳'으로 잘못 읽힘 → 경로가 트랙 밖으로 새거나
+    # 갔다가 되돌아오는 모양이 되어 Elastic Band가 0 m로 줄어듦. 그래서 205는 못 가는 곳으로 처리.
+    if maxv == 255 and not meta.get('negate', 0):
+        free &= img != 205
     return free, float(meta['resolution']), float(meta['origin'][0]), float(meta['origin'][1])
 
 

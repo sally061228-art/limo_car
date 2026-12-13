@@ -3,5 +3,5 @@ MAP=maps/p1g.yaml          # 조교 지도(pgm+yaml)를 maps/에 넣고 이 이�
 LAPS=8                     # 5바퀴 + 패널티 대비 여유 (경기 끝나면 조이스틱으로 정지)
 MAX_SPEED=0.40             # 최고 속도 [m/s] (충돌 없는 게 우선)
 SLOW_SPEED=0.25            # 장애물 근처 속도 [m/s]
-MIN_LOOP=15.0              # 한 바퀴 경로가 이보다 짧으면 잘못 계산된 것으로 보고 다시
+MIN_LOOP=8.0               # 한 바퀴 경로가 이보다 짧으면 잘못 계산된 것으로 보고 다시 (p1g 트랙 한 바퀴 약 10.4 m)
 export ROS_DOMAIN_ID=28
