@@ -434,6 +434,7 @@ class EBandAvoid(Node):
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 10)
         self.reloc_at = None      # 위치 재설정(2D Pose Estimate) 후 경로를 다시 이을 시각
+        self.lap_path = None
         self.init_pub = self.create_publisher(Path, '/initial_path', 1)
         self.eb_pub = self.create_publisher(Path, '/eband_path', 1)
         self.local_pub = self.create_publisher(Path, '/local_path', 1)
@@ -635,9 +636,7 @@ class EBandAvoid(Node):
         self.av = LocalAvoider(free, dist_m, res, ox, oy, prm, known_dist)
         laps = int(self.p('laps'))
         if laps > 1:
-            drive = [eb] + [eb[1:]] * (laps - 1)
-            if self.finish_ext is not None and len(self.finish_ext):
-                drive.append(self.finish_ext)
+            drive = [eb] + [eb[1:]] * (laps - 1)              # 출발/도착 개념 없이 고리를 계속 이어 붙임
             self.finish_ext = None
             self.av.set_path(np.vstack(drive))
             self.get_logger().info(f'{laps}바퀴 연속 주행 경로 준비')
@@ -646,8 +645,9 @@ class EBandAvoid(Node):
         # 연장 경로를 붙이기 전의 마지막 점이 실제 한 바퀴 계측 종료점이다.
         self.lap_finish_idx = len(eb) - 1
         self.lap_elapsed = None
-        self.lap_start_xy = np.array([rx, ry], dtype=float)
+        self.lap_start_xy = None                              # 출발/도착(결승선) 판정 안 함
         self.lap_length = path_length(eb)
+        self.lap_path = eb                                    # 한 바퀴 경로 (다 돌면 이어 붙이는 용도)
         self.av.prm['lap'] = self.lap_length
         self.travelled = 0.0
         self.prev_xy = np.array([rx, ry], dtype=float)
@@ -690,8 +690,7 @@ class EBandAvoid(Node):
     def start_drive(self):
         pose = self.robot_pose()
         if pose is not None:
-            self.lap_start_xy = np.array(pose[:2], dtype=float)
-            self.prev_xy = self.lap_start_xy.copy()
+            self.prev_xy = np.array(pose[:2], dtype=float)   # 출발/도착(결승선) 판정 안 함
         self.travelled = 0.0
         self.driving = True
         self.start_time = self.get_clock().now()
@@ -894,6 +893,18 @@ class EBandAvoid(Node):
         if seq != self.seq:          # 새 경로로 바꾸면서 끝난 이전 경로 → 무시
             return
         status = fut.result().status
+        if status == 4 and self.p('resume') and self.av:
+            # 경로 끝(=출발선 근처)에 가까이 있으면 Nav2가 '도착'으로 판정해버림 → 멈추지 말고 계속 돎
+            rem = path_length(self.av.remaining()) if len(self.av.remaining()) > 1 else 0.0
+            if rem < 1.0 and self.lap_path is not None:            # 정말 끝까지 옴 → 바퀴를 더 이어 붙임
+                self.av.set_path(np.vstack([self.av.remaining()] + [self.lap_path[1:]] * 5))
+                self.get_logger().info('바퀴 다 돎 → 5바퀴 더 이어서 주행')
+            else:
+                self.get_logger().info(f'도착 판정이 일찍 남 (남은 경로 {rem:.1f} m) → 계속 주행')
+            self.driving = False
+            self.need_resend = True
+            self.resend_after = self.get_clock().now().nanoseconds * 1e-9 + 0.2
+            return
         if status == 4:
             self.get_logger().info('연장 주행 완료 (SUCCEEDED)')
         else:
