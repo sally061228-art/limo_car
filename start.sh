@@ -14,5 +14,14 @@ if ! timeout 600 sudo docker pull $IMG; then                  # 온라인이면 
     echo "[start] 이미지가 없음: Wi-Fi 켜고 다시 실행하세요"; exit 1
   fi
 fi
+# ---- 누가 쓰던 LIMO여도 깨끗하게: 다른 컨테이너 + 본체에서 돌던 ROS 프로그램 정리 ----
 OTHERS=$(sudo docker ps -q); [ -n "$OTHERS" ] && sudo docker stop $OTHERS   # 다른 사람 컨테이너는 끄기만(삭제 X)
+# 본체(도커 밖)에서 돌던 ROS 노드가 라이다·드라이버 포트를 잡고 있으면 우리 센서가 안 켜짐 → 종료
+sudo pkill -f "ros2 (launch|run|bag)" 2>/dev/null
+sudo pkill -f "/opt/ros/humble/(lib|bin)/" 2>/dev/null
+sudo pkill -f "_ws/install/.*/lib/" 2>/dev/null
+sudo pkill -f rviz2 2>/dev/null
+ros2 daemon stop >/dev/null 2>&1; sleep 2
+LEFT=$(pgrep -af "ros2|/opt/ros/|_ws/install" | grep -v -e pgrep -e start.sh)
+[ -n "$LEFT" ] && echo "[start] 아직 남은 ROS 프로그램 (문제 생기면 재부팅):" && echo "$LEFT"
 cd "$WS" && exec ./docker.sh
