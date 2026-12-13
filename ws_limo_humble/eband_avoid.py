@@ -28,7 +28,7 @@ from rclpy.duration import Duration
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, qos_profile_sensor_data
 from nav_msgs.msg import OccupancyGrid, Path
 from sensor_msgs.msg import LaserScan
-from geometry_msgs.msg import PoseStamped, Twist, Point
+from geometry_msgs.msg import PoseStamped, Twist, Point, PoseWithCovarianceStamped
 from visualization_msgs.msg import Marker
 from nav2_msgs.action import FollowPath
 from nav2_msgs.msg import SpeedLimit
@@ -223,6 +223,7 @@ class LocalAvoider:
         self.path = np.asarray(p, dtype=float)
         self.idx = 0
         self.detour_end = None
+        self.resynced = False
 
     def update_progress(self, rx, ry):
         """경로에서 로봇이 지금 어디쯤인지 (앞쪽으로만 찾음 → 출발점=도착점이어도 안 헷갈림)"""
@@ -230,10 +231,24 @@ class LocalAvoider:
         hi = int(np.searchsorted(s, s[self.idx] + 1.5)) + 1
         seg = self.path[self.idx:hi]
         self.idx += int(np.argmin(np.hypot(seg[:, 0] - rx, seg[:, 1] - ry)))
+        self.resynced = False
+        if math.hypot(self.path[self.idx, 0] - rx, self.path[self.idx, 1] - ry) > self.prm.get('resync_dist', 0.5):
+            self.resync(rx, ry)
         if self.detour_end is not None and self.idx >= self.detour_end:
             self.detour_end = None                            # 우회 구간 통과 → 기준 원래대로
             self.clear_now = self.prm['obs_clear']
         return self.idx
+
+    def resync(self, rx, ry):
+        """리모컨으로 옮겼거나 위치를 다시 찍었을 때: 뒤로 2 m ~ 앞으로 한 바퀴 안에서 가장 가까운 경로 점으로 진행 위치를 다시 맞춤"""
+        s = arc_length(self.path)
+        lo = int(np.searchsorted(s, s[self.idx] - 2.0))
+        hi = int(np.searchsorted(s, s[self.idx] + self.prm.get('lap', 1e9))) + 1
+        seg = self.path[lo:hi]
+        self.idx = lo + int(np.argmin(np.hypot(seg[:, 0] - rx, seg[:, 1] - ry)))
+        self.detour_end = None                                # 예전 우회 경로는 버림
+        self.clear_now = self.prm['obs_clear']
+        self.resynced = True
 
     def remaining(self):
         return self.path[self.idx:]
@@ -387,15 +402,15 @@ class EBandAvoid(Node):
         dp('obs_confirm', 2.0)    # 몇 번 이상 보여야 장애물로 인정
         dp('obs_decay', 0.85)     # 스캔마다 누적값 감쇠
         # 충돌 검사 / local path
-        dp('check_len', 4.0)      # 앞쪽 몇 m를 검사할지
-        dp('obs_clear', 0.20)     # 경로-장애물 거리가 이보다 작으면 충돌
-        dp('obs_inflate', 0.22)   # local A*에서 장애물 주변 못 가는 거리
+        dp('check_len', 2.5)      # 앞쪽 몇 m를 검사할지 (4.0 → 2.5: 너무 멀리서부터 피하지 않게)
+        dp('obs_clear', 0.15)     # 경로-장애물 거리가 이보다 작으면 충돌 (0.20 → 0.15)
+        dp('obs_inflate', 0.18)   # local A*에서 장애물 주변 못 가는 거리 (0.22 → 0.18)
         dp('local_inflate', 0.17) # local A*에서 벽 주변 못 가는 거리
         dp('rejoin', 1.5)         # 장애물 뒤 몇 m에서 원래 경로로 합류
         dp('obs_depth', 0.45)     # LiDAR에 보이는 앞면 뒤쪽까지 장애물로 채움 [m]
         dp('q1_speed', 0.50)      # Q1 목표 최고속도 [m/s]
         dp('slow_speed', 0.30)    # Q2 장애물 근접 구간 최고속도 [m/s]
-        dp('slow_distance', 0.8)  # 장애물과 이 거리 안일 때만 감속 [m]
+        dp('slow_distance', 0.5)  # 장애물과 이 거리 안일 때만 감속 [m] (0.8 → 0.5)
         dp('local_alpha', 0.25)   # local EB 수축력
         dp('local_beta', 0.04)    # local EB 반발력
         dp('local_rho', 0.6)      # local EB 장애물 반발 시작 거리 [m]
@@ -417,6 +432,8 @@ class EBandAvoid(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, latched)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 10)
+        self.reloc_at = None      # 위치 재설정(2D Pose Estimate) 후 경로를 다시 이을 시각
         self.init_pub = self.create_publisher(Path, '/initial_path', 1)
         self.eb_pub = self.create_publisher(Path, '/eband_path', 1)
         self.local_pub = self.create_publisher(Path, '/local_path', 1)
@@ -631,6 +648,7 @@ class EBandAvoid(Node):
         self.lap_elapsed = None
         self.lap_start_xy = np.array([rx, ry], dtype=float)
         self.lap_length = path_length(eb)
+        self.av.prm['lap'] = self.lap_length
         self.travelled = 0.0
         self.prev_xy = np.array([rx, ry], dtype=float)
 
@@ -647,6 +665,27 @@ class EBandAvoid(Node):
             threading.Thread(target=lambda: (input(), self.go_event.set()), daemon=True).start()
             return
         self.start_drive()
+
+    def on_initialpose(self, msg):
+        """주행 중/정지 후 2D Pose Estimate를 다시 찍으면: AMCL이 자리잡을 1.5초 뒤 현재 위치에서 경로를 이어 감"""
+        self.reloc_at = self.get_clock().now().nanoseconds * 1e-9 + 1.5
+        self.get_logger().info('위치 재설정 받음 → 1.5초 뒤 현재 위치에서 경로 이어서 주행')
+
+    def relocalize(self, rx, ry):
+        av = self.av
+        av.hits[:] = 0.0                                      # 예전 위치 기준으로 쌓인 장애물 기억은 버림
+        av.resync(rx, ry)
+        self.prev_xy = np.array([rx, ry], dtype=float)        # 순간이동은 주행 거리로 안 셈
+        self.safety_stopped = False
+        if self.start_time is None:                           # 아직 출발 전(Enter 전)이면 위치만 맞춤
+            return
+        self.seq += 1
+        if self.goal_handle is not None:
+            self.goal_handle.cancel_goal_async()
+        self.need_resend = False
+        self.driving = True
+        self.send(av.remaining())
+        self.get_logger().info('위치 재설정 완료 → 경로 이어서 주행')
 
     def start_drive(self):
         pose = self.robot_pose()
@@ -699,12 +738,22 @@ class EBandAvoid(Node):
         if self.armed and self.go_event.is_set():
             self.armed = False
             self.start_drive()
-        if self.need_resend and self.get_clock().now().nanoseconds * 1e-9 >= self.resend_after:
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if self.reloc_at is not None and now_s >= self.reloc_at:
+            self.reloc_at = None
+            self.relocalize(rx, ry)
+        if self.need_resend and now_s >= self.resend_after:
             self.need_resend = False
             self.driving = True
+            av.update_progress(rx, ry)
             self.send(av.remaining())
             self.get_logger().info('주행 재개 (경로 다시 전송)')
         av.update_progress(rx, ry)
+        if av.resynced and self.driving:                      # 리모컨으로 옮겨져서 경로에서 많이 벗어났음
+            av.resynced = False
+            self.seq += 1
+            self.send(av.remaining())
+            self.get_logger().info('경로에서 벗어남(리모컨 이동 등) → 가까운 경로 점부터 다시 주행')
         here = np.array([rx, ry], dtype=float)
         if self.prev_xy is not None:
             step = float(np.linalg.norm(here - self.prev_xy))

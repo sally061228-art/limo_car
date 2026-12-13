@@ -26,10 +26,10 @@ class SafetyGate(Node):
         dp = self.declare_parameter
         dp('front', 0.23)          # base_link에서 차 앞 끝까지 [m] (범퍼 0.17 + 스펀지 0.05 + 여유)
         dp('self_range', 0.15)     # 라이다에서 이 거리 안의 점은 차 자신(스펀지 등)으로 보고 무시 [m]
-        dp('half_width', 0.15)     # 차 반폭 + 여유 [m] (이 폭 안의 점만 길 위의 물체로 봄)
-        dp('stop_dist', 0.25)      # 앞범퍼에서 이 거리 안에 물체 → 정지 [m]
-        dp('stop_per_speed', 0.5)  # 속도 1 m/s마다 정지거리를 이만큼 늘림 [m]
-        dp('slow_dist', 0.8)       # 이 거리 안이면 비례 감속 [m]
+        dp('half_width', 0.13)     # 차 반폭 + 여유 [m] (이 폭 안의 점만 길 위의 물체로 봄)
+        dp('stop_dist', 0.12)      # 앞 끝에서 이 거리 안에 물체 → 정지 [m] (0.25 → 0.12)
+        dp('stop_per_speed', 0.3)  # 속도 1 m/s마다 정지거리를 이만큼 늘림 [m] (0.5 → 0.3)
+        dp('slow_dist', 0.5)       # 이 거리 안이면 비례 감속 [m] (0.8 → 0.5)
         dp('min_scale', 0.3)       # 감속할 때 최소 속도 비율
         dp('min_points', 3)        # 잡음 무시: 이 개수 이상 점이 모여 있어야 물체로 인정
         dp('scan_timeout', 0.5)    # 라이다가 이 시간 넘게 안 오면 안전하게 정지 [s]
