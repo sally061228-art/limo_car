@@ -1,5 +1,6 @@
 #!/bin/bash
-# 로봇 준비: 센서 → 드라이버 → 위치추정 → 컨트롤러 (전부 백그라운드, 로그는 /tmp/limo_*.log)
+# 로봇 준비: 센서 → 드라이버(+odom TF) → 위치추정 → 안전 게이트 → 컨트롤러 → rviz
+# (전부 백그라운드, 로그는 /tmp/limo_*.log)
 cd "$(dirname "$0")"; source ./config.sh
 source /opt/ros/humble/setup.bash
 for ws in ~/wego_ws/install /home/wego/wego_ws/install /home/agilex/Documents/limo_basic_ws/install; do
@@ -13,7 +14,6 @@ bg() { local log=$1; shift; nohup "$@" > ${L}_$log.log 2>&1 & }
 echo "[up] 1/5 센서 켜는 중 (15초)"
 bg bringup ros2 launch wego teleop_launch.py
 sleep 15
-pkill -f astra >/dev/null 2>&1   # 카메라는 안 씀 → 꺼서 부담 줄이기
 ros2 daemon stop >/dev/null 2>&1
 
 if timeout 30 ros2 topic echo /odom --once >/dev/null 2>&1; then
@@ -30,23 +30,35 @@ else
 fi
 ACK=$(ros2 topic info /limo/ack_cmd 2>/dev/null | awk '/Subscription count/{print $3}')
 if [ "${ACK:-0}" != "0" ]; then bg cmd2ack python3 cmd2ack.py; echo "[up]     /cmd_vel → /limo/ack_cmd 변환 켬"; fi
+# 드라이버가 /odom 토픽만 내고 odom→base_link TF를 안 보내는 로봇이면 직접 보냄
+if ! timeout 5 ros2 topic echo /tf 2>/dev/null | grep -q "frame_id: odom"; then
+  bg odomtf python3 odom_tf.py; echo "[up]     odom TF 없음 → odom_tf.py로 직접 발행"; sleep 2
+fi
 
-CM=$(timeout 5 ros2 topic echo /limo_status --once 2>/dev/null | awk '/control_mode/{print $2}')
+CM=$(timeout 10 ros2 topic echo /limo_status --once 2>/dev/null | awk '/control_mode/{print $2}')
 echo "[up] 3/5 control_mode = ${CM:-?}  (1이어야 코드로 주행 가능)"
 [ "$CM" != "1" ] && echo "    !!! 리모컨 켜고 레버 위치 바꾼 뒤 ./check.sh 로 다시 확인 !!!"
 
 bg clock python3 clock_pub.py
 echo "[up] 4/5 위치추정 (지도: $MAP)"
+[ -f "$MAP" ] || echo "    !!! 지도 파일 없음: $MAP  (maps/에 넣고 config.sh의 MAP= 확인) !!!"
 bg loc ros2 launch nav2_bringup localization_launch.py map:=$PWD/$MAP \
   params_file:=$PWD/nav2_params.yaml use_sim_time:=false
 sleep 8
 timeout 30 ros2 run nav2_util lifecycle_bringup map_server amcl > ${L}_lifecycle.log 2>&1
 
-echo "[up] 5/5 컨트롤러"
+echo "[up] 5/5 안전 게이트 + 컨트롤러"
+bg gate python3 safety_gate.py
 bg controller python3 controller.py
 for i in $(seq 120); do grep -q "준비 완료" ${L}_controller.log && break; sleep 1; done
+grep -q "준비 완료" ${L}_gate.log || echo "    !!! 안전 게이트 확인 필요: tail ${L}_gate.log (이게 없으면 차가 안 움직임) !!!"
 if grep -q "준비 완료" ${L}_controller.log; then
-  [ -n "$DISPLAY" ] && bg rviz rviz2 -d my.rviz
+  if [ -n "$DISPLAY" ]; then
+    bg rviz rviz2 -d my.rviz; sleep 10
+    if ! pgrep -f "rviz2 -d" >/dev/null; then       # 처음 켤 때 꺼지는 경우가 있어 한 번 더
+      echo "[up]     rviz가 꺼져서 다시 켬"; bg rviz rviz2 -d my.rviz
+    fi
+  fi
   echo "[up] ===== 완료 =====  rviz에서 2D Pose Estimate 찍고 → ./race.sh"
 else
   echo "[up] 컨트롤러 확인 필요: tail ${L}_controller.log"

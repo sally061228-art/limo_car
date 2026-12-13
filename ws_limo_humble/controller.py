@@ -30,7 +30,8 @@ def main():
 
     # 1) controller_server 켜기
     proc = subprocess.Popen(['ros2', 'run', 'nav2_controller', 'controller_server',
-                             '--ros-args', '--params-file', PARAMS, '-p', 'use_sim_time:=true'])
+                             '--ros-args', '--params-file', PARAMS, '-p', 'use_sim_time:=true',
+                             '-r', 'cmd_vel:=cmd_vel_nav'])  # 속도는 safety_gate.py를 거쳐 /cmd_vel로 나감
     rclpy.init()
     node = Node('controller_starter')
     log = node.get_logger()

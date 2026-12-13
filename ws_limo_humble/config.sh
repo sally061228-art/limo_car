@@ -1,7 +1,7 @@
 # ===== 시험 날 여기만 고치면 됨 =====
-MAP=maps/real_track.yaml   # 조교 지도(pgm+yaml)를 maps/에 넣고 이 이름 바꾸기
-LAPS=6                     # 5바퀴 + 여유 1바퀴
+MAP=maps/p1g.yaml          # 조교 지도(pgm+yaml)를 maps/에 넣고 이 이름 바꾸기
+LAPS=8                     # 5바퀴 + 패널티 대비 여유 (경기 끝나면 조이스틱으로 정지)
 MAX_SPEED=0.40             # 최고 속도 [m/s] (충돌 없는 게 우선)
 SLOW_SPEED=0.25            # 장애물 근처 속도 [m/s]
-MIN_LOOP=5.0               # 진짜 시험 트랙 지도면 15.0으로
+MIN_LOOP=15.0              # 한 바퀴 경로가 이보다 짧으면 잘못 계산된 것으로 보고 다시
 export ROS_DOMAIN_ID=28
