@@ -426,6 +426,7 @@ class EBandAvoid(Node):
         dp('laps', 1)             # 연속으로 돌 바퀴 수 (시험: 6)
         dp('wait_enter', False)   # True: 경로 계산 후 Enter를 눌러야 출발
         dp('resume', False)       # True: 주행이 끊겨도(E-stop 등) 1초 뒤 자동으로 이어서 주행
+        dp('chunk_len', 4.0)      # Nav2에 한 번에 보내는 경로 길이 [m] (끝에 가까워지면 다음 구간을 보냄)
         dp('max_speed', 0.0)      # >0: 항상 이 속도로 제한 (장애물 근처는 slow_speed)
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -435,6 +436,7 @@ class EBandAvoid(Node):
         self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 10)
         self.reloc_at = None      # 위치 재설정(2D Pose Estimate) 후 경로를 다시 이을 시각
         self.lap_path = None
+        self.sent_end_s = None    # 마지막으로 보낸 구간의 끝 위치 (av.path 기준 누적 거리)
         self.init_pub = self.create_publisher(Path, '/initial_path', 1)
         self.eb_pub = self.create_publisher(Path, '/eband_path', 1)
         self.local_pub = self.create_publisher(Path, '/local_path', 1)
@@ -748,6 +750,15 @@ class EBandAvoid(Node):
             self.send(av.remaining())
             self.get_logger().info('주행 재개 (경로 다시 전송)')
         av.update_progress(rx, ry)
+        s_all = arc_length(av.path)
+        if (self.driving and self.lap_path is not None and
+                s_all[-1] - s_all[av.idx] < 3 * self.p('chunk_len')):  # 경로 끝이 가까움 → 미리 바퀴를 더 붙임
+            av.set_path(np.vstack([av.remaining()] + [self.lap_path[1:]] * 5))
+            self.send(av.remaining())
+            self.get_logger().info('경로 끝이 가까움 → 5바퀴 더 이어 붙임')
+        if (self.driving and self.sent_end_s is not None and
+                self.sent_end_s - arc_length(av.path)[av.idx] < 2.0):   # 보낸 구간 끝이 2 m 안 → 다음 구간
+            self.send(av.remaining())
         if av.resynced and self.driving:                      # 리모컨으로 옮겨져서 경로에서 많이 벗어났음
             av.resynced = False
             self.seq += 1
@@ -861,7 +872,17 @@ class EBandAvoid(Node):
 
     # ---------------------------------------------------- Nav2로 경로 보내기
     def send(self, pts):
-        """새 경로를 보내면 controller가 이전 경로를 버리고 바로 새 경로로 갈아탄다(preempt)"""
+        """새 경로를 보내면 controller가 이전 경로를 버리고 바로 새 경로로 갈아탄다(preempt)
+
+        고리 경로를 통째로 보내면 경로 끝점이 출발 위치 근처라서, 로봇이 그 근처를 지날 때마다
+        Nav2가 '도착'으로 판정하고 멈춘다. 그래서 앞쪽 chunk_len[m]만 잘라서 보내고,
+        로봇이 그 끝에 가까워지면 loop()에서 다음 구간을 다시 보낸다 (도착 판정이 생길 수 없음).
+        """
+        pts = np.asarray(pts, dtype=float)
+        s_pts = arc_length(pts) if len(pts) > 1 else np.zeros(1)
+        pts = pts[s_pts <= self.p('chunk_len')]
+        if self.av:
+            self.sent_end_s = arc_length(self.av.path)[self.av.idx] + (arc_length(pts)[-1] if len(pts) > 1 else 0.0)
         self.seq += 1
         seq = self.seq
         goal = FollowPath.Goal()
