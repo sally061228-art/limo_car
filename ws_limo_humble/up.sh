@@ -14,6 +14,7 @@ bg() { local log=$1; shift; nohup "$@" > ${L}_$log.log 2>&1 & }
 echo "[up] 1/5 센서 켜는 중 (15초)"
 bg bringup ros2 launch wego teleop_launch.py
 sleep 15
+pkill -f astra >/dev/null 2>&1   # 카메라는 주행에 안 씀 → 꺼서 부담 줄이기 (rviz 안정)
 ros2 daemon stop >/dev/null 2>&1
 
 if timeout 30 ros2 topic echo /odom --once >/dev/null 2>&1; then
@@ -46,6 +47,7 @@ bg loc ros2 launch nav2_bringup localization_launch.py map:=$PWD/$MAP \
   params_file:=$PWD/nav2_params.yaml use_sim_time:=false
 sleep 8
 timeout 30 ros2 run nav2_util lifecycle_bringup map_server amcl > ${L}_lifecycle.log 2>&1
+bg relay python3 map_relay.py   # rviz에는 켜진 뒤 6초 지나서 지도를 줌 (켜지자마자 받으면 꺼지는 문제)
 
 echo "[up] 5/5 안전 게이트 + 컨트롤러"
 bg gate python3 safety_gate.py
@@ -54,9 +56,9 @@ for i in $(seq 120); do grep -q "준비 완료" ${L}_controller.log && break; sl
 grep -q "준비 완료" ${L}_gate.log || echo "    !!! 안전 게이트 확인 필요: tail ${L}_gate.log (이게 없으면 차가 안 움직임) !!!"
 if grep -q "준비 완료" ${L}_controller.log; then
   if [ -n "$DISPLAY" ]; then
-    bg rviz rviz2 -d my.rviz; sleep 10
-    if ! pgrep -f "rviz2 -d" >/dev/null; then       # 처음 켤 때 꺼지는 경우가 있어 한 번 더
-      echo "[up]     rviz가 꺼져서 다시 켬"; bg rviz rviz2 -d my.rviz
+    bg rviz rviz2 -d my.rviz; sleep 12
+    if ! pgrep -f "rviz2 -d" >/dev/null; then
+      echo "[up]     !!! rviz가 꺼짐: tail ${L}_rviz.log 확인 후 ./rviz.sh 로 다시 켜기 !!!"
     fi
   fi
   echo "[up] ===== 완료 =====  rviz에서 2D Pose Estimate 찍고 → ./race.sh"
